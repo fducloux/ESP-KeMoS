@@ -711,7 +711,7 @@ static void setup_begin(bool wizard, int minutes)
 {
     setup_open = true;
     hid_dev_cfg_adv(true);
-    setup_until = 0;                              // never closes by itself: only the page's Close button (or a reset) ends it. `minutes` is ignored on purpose
+    setup_until = k_uptime_get() + (int64_t)minutes * 60000;   // closes by itself after `minutes` (or at once with the page's Close button)
     LOG_INF("setup open for %d min%s", minutes, wizard ? " (wizard)" : "");
     if (wizard) setup_enter_step(ST_KBD); else setup_step = ST_DONE;
 }
@@ -1117,7 +1117,7 @@ int main(void)
         static const uint8_t z[6];
         bool fresh = !memcmp(slot_addr[0].a.val, z, 6) && !memcmp(slot_addr[1].a.val, z, 6) && !host_known(0) && !host_known(1) && !host_known(2) && !host_known(3);
         if (fresh) setup_begin(true, 30);
-        else setup_begin(false, 5);              // every power-up or reset: the phone link is open until it is closed on the page
+        else setup_begin(false, 5);              // every power-up or reset: the phone link is open for 5 minutes (or until closed on the page)
     }
     const struct device *con = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
     for (int n = 0;; n++) {
