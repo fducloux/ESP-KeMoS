@@ -7,7 +7,7 @@ Logitech MX Keys and one MX Master 3 between up to four computers over Bluetooth
 
 The MX devices connect to the board (the board is the central). The computers see the board as one Bluetooth
 keyboard, mouse and media-key device called "8REC-KM". The computers sit in an order (left-most to right-most, set on the page):
-Ctrl+Shift+Left / Right Arrow moves one place (wrapping round only with three or more computers), Ctrl+Shift+1 to 4 jump to a position.
+Ctrl+Alt+Left / Right Arrow moves one place (wrapping round only with three or more computers), Ctrl+Alt+1 to 4 jump to a position. A computer whose "In rotation" box on the config page is unchecked is skipped by Left/Right and the switch button; only Ctrl+Alt+Number reaches it.
 
 ## Setup page (no screen needed)
 The chip has no Wi-Fi, so setup runs from a phone or computer over Bluetooth, with a Web Bluetooth page published at
@@ -16,7 +16,7 @@ The page source is `web/index.html` here; the published copy lives in the separa
 (copy the file there as `index.html` and push), because this repo is private and free GitHub Pages needs a public one.
 
 1. Power the board. For 5 minutes after every power-up or reset (and when nothing is paired yet, 30 minutes with a step-by-step
-   wizard) the phone link is open and the green LED stays on. Later: tap a phone on the NFC coil, or hold Ctrl+Shift and type 8, R, E, C
+   wizard) the phone link is open and the green LED stays on. Later: tap a phone on the NFC coil, or hold Ctrl+Alt and type 8, R, E, C
    on the MX Keys, to open it again for 5 minutes.
 2. Open the page, press Connect and pick "8REC-KM setup". The wizard walks through keyboard (a random code to type on it),
    mouse (no code), computer 1, computer 2. More computers are added with Add computer; drag the cards to set the order.
@@ -45,7 +45,7 @@ The log and the keys below are on the board's own USB-C port: it shows up as a s
 no wires needed. For the D6 TX / D7 RX adapter instead, set `zephyr,console` and `zephyr,shell-uart` to `&uart0` in
 `boards/xiao_ble_nrf52840_sense.overlay`. The phone link also has its own advertisement ("8REC-KM setup", its own Bluetooth address,
 no keyboard or mouse appearance) because iPhone apps are unreliable with devices that look like a keyboard. It is on for 5 minutes
-after every power-up or reset, and after an NFC tap or Ctrl+Shift+8REC.
+after every power-up or reset, and after an NFC tap or Ctrl+Alt+8REC.
 
 ## UART keys
 | Key | Action |

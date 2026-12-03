@@ -87,7 +87,7 @@ input[type=text] { width: 9em; }
   <div id="phoneCard" class="card hidden">
     <div class="row">
       <div class="grow"><div class="name">Phone link is open</div>
-      <div class="hint">Anyone nearby can change settings until you close it. It closes by itself after a few minutes. To open it again later, hold Ctrl + Shift on the keyboard and type 8REC.</div></div>
+      <div class="hint">Anyone nearby can change settings until you close it. It closes by itself after a few minutes. To open it again later, hold Ctrl + Alt on the keyboard and type 8REC.</div></div>
     </div>
     <div class="actions"><button class="primary" id="closeSetup">Disconnect phone</button><button id="runSetup">Run setup again</button></div>
   </div>
@@ -106,9 +106,9 @@ input[type=text] { width: 9em; }
 
     <h2>Shortcuts</h2>
     <div class="card">
-      <div class="hint" style="margin:0 0 12px">Ctrl + Shift + Left Arrow switches to computer 1, Ctrl + Shift + Right Arrow to computer 2.</div>
-      <div class="row"><span class="grow">Switch computer: hold Ctrl + Shift and click mouse button <strong id="swb">-</strong></span><button id="learnSw">Learn…</button></div>
-      <div class="row" style="margin-top:10px"><span class="grow">No-sleep on or off for the active computer: hold Ctrl + Shift and click mouse button <strong id="nsb">-</strong></span><button id="learnNs">Learn…</button></div>
+      <div class="hint" style="margin:0 0 12px">Ctrl + Alt + Left Arrow switches to computer 1, Ctrl + Alt + Right Arrow to computer 2.</div>
+      <div class="row"><span class="grow">Switch computer: hold Ctrl + Alt and click mouse button <strong id="swb">-</strong></span><button id="learnSw">Learn…</button></div>
+      <div class="row" style="margin-top:10px"><span class="grow">No-sleep on or off for the active computer: hold Ctrl + Alt and click mouse button <strong id="nsb">-</strong></span><button id="learnNs">Learn…</button></div>
       <div class="hint" id="learnHint"></div>
       <div class="hint">No-sleep sends a tiny invisible key tap every 30 seconds so the computer never goes to sleep. On the hub, a red light stays on while computer 1 is selected and a blue light while computer 2 is selected. With no-sleep on, the selected computer's light dips off briefly every 2 seconds, and an unselected computer's light flashes on briefly. The green light shows pairing: it blinks fast while the hub is scanning, slowly while it waits for you to type a code, and is off when pairing is done.</div>
     </div>
@@ -240,6 +240,7 @@ function render() {
         '<div class="row"><div class="grow"><span class="grip" title="Drag to change the order">&#8942;&#8942;</span><span class="num"></span><span class="name"></span> <span class="badge hidden">in use</span> <span class="pos"></span></div><span class="chip"></span></div>' +
         '<div class="row" style="margin-top:10px"><label class="sw"><input type="checkbox" class="swap"> Swap Alt and Command (for a Mac)</label></div>' +
         '<div class="row" style="margin-top:6px"><label class="sw"><input type="checkbox" class="nos"> Keep awake (no-sleep)</label></div>' +
+        '<div class="row" style="margin-top:6px"><label class="sw"><input type="checkbox" class="rot"> In rotation (Ctrl+Alt+Left/Right/button; unchecked: only Ctrl+Alt+Number)</label></div>' +
         '<div class="row" style="margin-top:10px"><span class="grow">Mouse: space between reports</span><select class="mgap">' +
         '<option value="0">0 ms (fastest)</option><option value="8">8 ms (default)</option><option value="15">15 ms</option><option value="22">22 ms</option></select></div>' +
         '<div class="row" style="margin-top:6px"><label class="sw"><input type="checkbox" class="meven"> Mouse: even out big steps</label></div>' +
@@ -257,6 +258,7 @@ function render() {
       c.querySelector(".swap").onchange = (e) => send("swap " + (i + 1) + " " + (e.target.checked ? 1 : 0));
       c.querySelector(".mgap").onchange = (e) => send("mgap " + (i + 1) + " " + e.target.value);
       c.querySelector(".meven").onchange = (e) => send("meven " + (i + 1) + " " + (e.target.checked ? 1 : 0));
+      c.querySelector(".rot").onchange = (e) => send("rot " + (i + 1) + " " + (e.target.checked ? 1 : 0));
       c.querySelector(".nos").onchange = (e) => send("nosleep " + (i + 1) + " " + (e.target.checked ? 1 : 0));
       c.querySelector(".rename").onclick = () => {
         const n = prompt("Name for this computer (leave empty to use its own Bluetooth name)", state.h[i].n);
@@ -288,6 +290,7 @@ function render() {
     chip(c.querySelector(".chip"), h.on ? "connected" : h.known ? "paired, not connected" : "not paired", h.on ? "ok" : h.known ? "warn" : "bad");
     c.querySelector(".swap").checked = !!h.swap;
     c.querySelector(".nos").checked = !!h.nos;
+    c.querySelector(".rot").checked = !!h.rot;
     if (document.activeElement !== c.querySelector(".mgap")) c.querySelector(".mgap").value = String(h.g);
     c.querySelector(".meven").checked = !!h.e;
     c.querySelector(".use").disabled = isActive || !h.on;
@@ -345,7 +348,7 @@ $("connectBtn").onclick = async () => {
   // A computer that is already paired finds the hub by name.
   const phone = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
   device = await navigator.bluetooth.requestDevice({ filters: phone ? [{ services: [SVC] }] : [{ namePrefix: "8REC" }, { namePrefix: "KVM" }], optionalServices: [SVC] });
-    device.addEventListener("gattserverdisconnected", () => { if (userClosed) { userClosed = false; const d = device; device = null; closed(); say("Setup is closed and the phone is disconnected. To open it again, hold Ctrl + Shift on the keyboard and type 8REC."); return; } if (device) reconnect(); });
+    device.addEventListener("gattserverdisconnected", () => { if (userClosed) { userClosed = false; const d = device; device = null; closed(); say("Setup is closed and the phone is disconnected. To open it again, hold Ctrl + Alt on the keyboard and type 8REC."); return; } if (device) reconnect(); });
     await open();
   } catch (e) {
     if (e.name === "NotFoundError" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) && !device) say("No setup device in range. Open setup first: tap the phone on the NFC coil (green LED steady), or power-cycle the hub, or hold Ctrl+Shift on the keyboard and type 8REC.");

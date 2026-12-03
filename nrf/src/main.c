@@ -67,6 +67,7 @@ static struct { uint8_t gap[NUM_HOSTS]; uint8_t even; } mouse_saved;     // per 
 static bool mouse_saved_ok;
 static uint8_t sw_btn, ns_btn = 4;           // mouse buttons (1-based, 0 = none) for the switch and no-sleep hotkey clicks
 static volatile int64_t last_key_ms;       // uptime of the last keyboard report (the gaze prototype does not switch computers while you type)
+static uint8_t norot_bits;                   // bit per computer: 1 = left out of the Ctrl+Alt+Left/Right/button rotation (still reachable by Ctrl+Alt+Number)
 static uint8_t nosleep_bits;                 // bit per computer: a Left then Right Shift tap every 30 s keeps it awake
 static char why_log[320];                     // last bond removals with their reason, kept in flash (UART key W)
 static uint8_t new_id_pending;                // 1 = at the next boot give the computers a new Bluetooth address (UART key I)
@@ -75,6 +76,7 @@ static int kvm_set(const char *name, size_t len, settings_read_cb rd, void *cb_a
 {
     if (!strcmp(name, "swap")) return rd(cb_arg, &mod_swap, 1) < 0 ? -EIO : 0;
     if (!strcmp(name, "btn")) { uint8_t b[2] = {0}; int r = rd(cb_arg, b, 2); if (r >= 2) { sw_btn = b[0]; ns_btn = b[1]; } return r < 0 ? -EIO : 0; }
+    if (!strcmp(name, "norot")) return rd(cb_arg, &norot_bits, 1) < 0 ? -EIO : 0;
     if (!strcmp(name, "ns")) return rd(cb_arg, &nosleep_bits, 1) < 0 ? -EIO : 0;
     if (!strcmp(name, "newid")) return rd(cb_arg, &new_id_pending, 1) < 0 ? -EIO : 0;
     if (!strcmp(name, "why")) { int r = rd(cb_arg, why_log, sizeof(why_log) - 1); why_log[r > 0 ? r : 0] = 0; return r < 0 ? -EIO : 0; }
@@ -370,26 +372,28 @@ static bool host_known(int h);
 
 // The computer one place to the left (dir -1) or right (dir +1) of the active one, or -1 to stay. Empty positions are
 // skipped. Past the end it wraps round, but only with three or more computers (with two, Left and Right just pick a side).
+static bool in_rotation(int h) { return host_known(h) && !((norot_bits >> h) & 1); }
+
 static int step_target(int dir)
 {
     int n = 0;
-    for (int h = 0; h < NUM_HOSTS; h++) if (host_known(h)) n++;
-    for (int h = active + dir; h >= 0 && h < NUM_HOSTS; h += dir) if (host_known(h)) return h;
+    for (int h = 0; h < NUM_HOSTS; h++) if (in_rotation(h)) n++;
+    for (int h = active + dir; h >= 0 && h < NUM_HOSTS; h += dir) if (in_rotation(h)) return h;
     if (n < 3) return -1;
-    for (int h = dir > 0 ? 0 : NUM_HOSTS - 1; h != active; h -= dir) if (host_known(h)) return h;
+    for (int h = dir > 0 ? 0 : NUM_HOSTS - 1; h != active; h -= dir) if (in_rotation(h)) return h;
     return -1;
 }
 
-// Hotkey: Ctrl+Shift+Left / Right = the computer to the left / right, Ctrl+Shift+1..4 = that position.
+// Hotkey: Ctrl+Alt+Left / Right = the computer to the left / right, Ctrl+Alt+1..4 = that position.
 // Returns true if the key is swallowed.
 static bool hotkey(int u)
 {
     if (is_modifier(u)) return false;
     bool ctrl = bm_get(keys, 0xE0) || bm_get(keys, 0xE4);
-    bool shift = bm_get(keys, 0xE1) || bm_get(keys, 0xE5);
+    bool alt = bm_get(keys, 0xE2) || bm_get(keys, 0xE6);
     static int seq_pos;
-    if (!ctrl || !shift) { seq_pos = 0; return false; }
-    static const uint8_t seq[4] = { 0x25, 0x15, 0x08, 0x06 };     // Ctrl+Shift held, then 8 R E C: open the phone link
+    if (!ctrl || !alt) { seq_pos = 0; return false; }
+    static const uint8_t seq[4] = { 0x25, 0x15, 0x08, 0x06 };     // Ctrl+Alt held, then 8 R E C: open the phone link
     if (u == seq[seq_pos] || u == seq[0]) {
         seq_pos = (u == seq[seq_pos]) ? seq_pos + 1 : 1;
         bm_set(suppressed, u);
@@ -400,7 +404,7 @@ static bool hotkey(int u)
     int target = -1;
     if (u == HK_LEFT) target = step_target(-1);
     else if (u == HK_RIGHT) target = step_target(1);
-    else if (u >= 0x1E && u < 0x1E + NUM_HOSTS) target = host_known(u - 0x1E) ? u - 0x1E : -1;     // Ctrl+Shift+1..4: that position
+    else if (u >= 0x1E && u < 0x1E + NUM_HOSTS) target = host_known(u - 0x1E) ? u - 0x1E : -1;     // Ctrl+Alt+1..4: that position
     else return false;
     bm_set(suppressed, u);                // swallow the key *before* switching, so the new computer never sees it
     if (target >= 0) switch_to(target);
@@ -424,9 +428,9 @@ static void keys_released(void)       // the keyboard went away: nothing stays p
     process_keys();
 }
 
-static bool ctrl_shift_down(void)
+static bool ctrl_alt_down(void)
 {
-    return (bm_get(keys, 0xE0) || bm_get(keys, 0xE4)) && (bm_get(keys, 0xE1) || bm_get(keys, 0xE5));
+    return (bm_get(keys, 0xE0) || bm_get(keys, 0xE4)) && (bm_get(keys, 0xE2) || bm_get(keys, 0xE6));
 }
 
 static void nosleep_set(int h, bool on)
@@ -448,7 +452,7 @@ static void learn_begin(int what)
     LOG_INF("press the mouse button to use as the %s button (15 s)", what == 1 ? "switch" : "no-sleep");
 }
 
-// A mouse button went down: either a hotkey click (Ctrl+Shift held) or the button being learned.
+// A mouse button went down: either a hotkey click (Ctrl+Alt held) or the button being learned.
 static void mouse_click(uint8_t newly)
 {
     if (learn_btn) {
@@ -459,7 +463,7 @@ static void mouse_click(uint8_t newly)
         k_work_cancel_delayable(&learn_end_work);
         return;
     }
-    if (!ctrl_shift_down()) return;
+    if (!ctrl_alt_down()) return;
     if (sw_btn && ((newly >> (sw_btn - 1)) & 1)) { btn_suppress |= 1 << (sw_btn - 1); { int t = step_target(1); if (t < 0) t = step_target(-1); if (t >= 0) switch_to(t); } }
     else if (ns_btn && ((newly >> (ns_btn - 1)) & 1)) { btn_suppress |= 1 << (ns_btn - 1); nosleep_set(active, !((nosleep_bits >> active) & 1)); }
 }
@@ -885,8 +889,8 @@ int cfg_status(char *buf, size_t n)
     for (int h = 0; h < NUM_HOSTS && o > 0 && o < (int)n; h++) {
         char nm[20];
         json_name(nm, sizeof(nm), host_name[h]);
-        o += snprintf(buf + o, n - o, "%s{\"n\":\"%s\",\"known\":%d,\"on\":%d,\"swap\":%d,\"nos\":%d,\"g\":%d,\"e\":%d}", h ? "," : "", nm,
-                      host_known(h), hid_dev_connected(h), (mod_swap >> h) & 1, (nosleep_bits >> h) & 1, hid_dev_host_gap(h), hid_dev_host_even(h));
+        o += snprintf(buf + o, n - o, "%s{\"n\":\"%s\",\"known\":%d,\"on\":%d,\"swap\":%d,\"nos\":%d,\"rot\":%d,\"g\":%d,\"e\":%d}", h ? "," : "", nm,
+                      host_known(h), hid_dev_connected(h), (mod_swap >> h) & 1, (nosleep_bits >> h) & 1, !((norot_bits >> h) & 1), hid_dev_host_gap(h), hid_dev_host_even(h));
     }
     if (o > 0 && o < (int)n - 3) o += snprintf(buf + o, n - o, "]}");
     return o;
@@ -902,6 +906,9 @@ static void move_host(int a, int b)
     mod_swap = (mod_swap & ~((1 << a) | (1 << b))) | (((ms >> 1) & 1) << a) | ((ms & 1) << b);
     uint8_t ns = ((nosleep_bits >> a) & 1) | (((nosleep_bits >> b) & 1) << 1);
     nosleep_bits = (nosleep_bits & ~((1 << a) | (1 << b))) | (((ns >> 1) & 1) << a) | ((ns & 1) << b);
+    uint8_t nr = ((norot_bits >> a) & 1) | (((norot_bits >> b) & 1) << 1);
+    norot_bits = (norot_bits & ~((1 << a) | (1 << b))) | (((nr >> 1) & 1) << a) | ((nr & 1) << b);
+    kvm_save("norot", &norot_bits, 1);
     if (active == a) active = b; else if (active == b) active = a;
     hid_dev_swap_hosts(a, b);
     for (int h = a, i = 0; i < 2; i++, h = b) {
@@ -927,7 +934,8 @@ static void forget_host(int h)
     snprintf(host_name[h], sizeof(host_name[h]), "Computer %d", h + 1);       // the slot starts fresh: default label, Alt/Command swap and no-sleep off
     char nk[3] = { 'n', '0' + h, 0 };
     kvm_save(nk, host_name[h], strlen(host_name[h]));
-    mod_swap &= ~(1 << h); nosleep_bits &= ~(1 << h);
+    mod_swap &= ~(1 << h); nosleep_bits &= ~(1 << h); norot_bits &= ~(1 << h);
+    kvm_save("norot", &norot_bits, 1);
     kvm_save("swap", &mod_swap, 1); kvm_save("ns", &nosleep_bits, 1);
     for (int k = h; k < NUM_HOSTS - 1; k++)                                   // close the gap: later computers move up one place
         if (!host_known(k) && host_known(k + 1)) move_host(k, k + 1);
@@ -954,6 +962,7 @@ void cfg_command(const char *cmd)
         else if (a == 1) { setup_close_windows(); setup_begin(true, 10); }
         else if (a == 2 && setup_open && setup_step < ST_DONE) k_work_reschedule(&setup_next_work, K_NO_WAIT);
     } else if (!strcmp(word, "learn") && (a == 1 || a == 2)) learn_begin(a);
+    else if (!strcmp(word, "rot") && valid) { if (b) norot_bits &= ~(1 << h); else norot_bits |= 1 << h; kvm_save("norot", &norot_bits, 1); }
     else if (!strcmp(word, "nosleep") && valid) nosleep_set(h, b);
     else if (!strcmp(word, "swbtn") && a >= 0 && a <= 8) { sw_btn = a; buttons_save(); }
     else if (!strcmp(word, "nsbtn") && a >= 0 && a <= 8) { ns_btn = a; buttons_save(); }
