@@ -20,6 +20,7 @@
 #include "hid_dev.h"
 #include "cfg_svc.h"
 #include "nfc.h"
+#include "usbhost.h"
 
 LOG_MODULE_REGISTER(hub, LOG_LEVEL_INF);
 
@@ -210,6 +211,9 @@ static void forget_computers(void)
 
 static void auto_start(void)
 {
+#ifdef CONFIG_KVM_USB_ONLY
+    return;                                         // keyboard and mouse come in through the USB receiver: no Bluetooth central at all
+#endif
     if (pairing_mode || connecting) return;
     bool free_slot = false;
     for (int i = 0; i < NUM_INPUTS; i++) if (!in[i].conn) free_slot = true;
@@ -242,6 +246,9 @@ static K_WORK_DELAYABLE_DEFINE(pairing_end_work, pairing_end_fn);
 
 static void pairing_begin(int slot)
 {
+#ifdef CONFIG_KVM_USB_ONLY
+    return;
+#endif
     if (slot != 1) gen_code = 100000 + sys_rand32_get() % 900000;     // the keyboard (or either device) asks for a code: a fresh random one, shown on the page
     pairing_mode = true;
     pair_slot = slot;
@@ -309,6 +316,19 @@ static void build_kbd_report(uint8_t rpt[8])
         if (n == 6) { memset(&rpt[2], 0x01, 6); break; }   // rollover
         rpt[2 + n++] = u;
     }
+#ifdef CONFIG_KVM_USB_ONLY
+    // Receiver build: the keyboard is in macOS layout (usbhost.c). A Mac gets it as it is, with the apps and show-desktop keys as media keys.
+    // A computer with "swap" on (Windows) gets Option and Command exchanged, so the keys sit where Windows expects Alt and the Windows key.
+    if (mod_swap & (1 << active)) {
+        uint8_t mo = rpt[0];
+        rpt[0] = (mo & 0x33) | ((mo & 0x04) << 1) | ((mo & 0x08) >> 1) | ((mo & 0x40) << 1) | ((mo & 0x80) >> 1);
+    } else {
+        for (int i = 2; i < 8; i++) {
+            if (rpt[i] == 0x45) rpt[i] = 0;
+            else if (rpt[i] == 0x44) { rpt[i] = 0; rpt[0] |= 0x08; }
+        }
+    }
+#else
     // This keyboard sends PC-layout modifiers. A Mac wants Alt and Command exchanged.
     if (mod_swap & (1 << active)) {
         uint8_t mo = rpt[0];
@@ -320,6 +340,7 @@ static void build_kbd_report(uint8_t rpt[8])
             else if (rpt[i] == 0x44) { rpt[i] = 0; rpt[0] |= 0x08; }
         }
     }
+#endif
 }
 
 static void send_keys(void)
@@ -328,7 +349,11 @@ static void send_keys(void)
     uint8_t rpt[8];
     build_kbd_report(rpt);
     hid_dev_send_keyboard(active, rpt);
+#ifdef CONFIG_KVM_USB_ONLY
+    if (!(mod_swap & (1 << active))) {               // apps key and show-desktop key: media usages, as a Mac keyboard sends them
+#else
     if (mod_swap & (1 << active)) {                  // apps key and show-desktop key: media usages, as a Mac keyboard sends them
+#endif
         static uint16_t sent_usage;
         uint16_t u = (bm_get(keys, 0x45) && !bm_get(suppressed, 0x45)) ? 0x2A0 : (bm_get(keys, 0x44) && !bm_get(suppressed, 0x44)) ? 0x29F : 0;
         if (u != sent_usage) { sent_usage = u; hid_dev_send_consumer(active, u); }
@@ -468,6 +493,38 @@ static void mouse_click(uint8_t newly)
     else if (ns_btn && ((newly >> (ns_btn - 1)) & 1)) { btn_suppress |= 1 << (ns_btn - 1); nosleep_set(active, !((nosleep_bits >> active) & 1)); }
 }
 
+// Shared by the BLE input devices and the USB receiver.
+static void kbd_input(const uint8_t *data)       // 8-byte boot report: modifiers, reserved, 6 keys
+{
+    last_key_ms = k_uptime_get();
+    memset(keys, 0, sizeof(keys));
+    for (int i = 0; i < 8; i++) if (data[0] & (1 << i)) bm_set(keys, 0xE0 + i);
+    for (int i = 2; i < 8; i++) if (data[i] >= 4) bm_set(keys, data[i]);
+    process_keys();
+}
+
+static void consumer_input(uint16_t usage)
+{
+    consumer = usage;
+    if (consumer != last_consumer) {
+        last_consumer = consumer;
+        int crc = hid_dev_send_consumer(active, consumer);
+        LOG_INF("consumer 0x%04x -> computer %d rc %d (connected %d)", consumer, active + 1, crc, hid_dev_connected(active));
+    }
+}
+
+static void mouse_input(const uint8_t *d)       // buttons, (unused), X/Y 12 bit, wheel, pan
+{
+    int16_t x = (int16_t)(d[2] | ((d[3] & 0x0f) << 8)); if (x & 0x800) x |= 0xf000;
+    int16_t y = (int16_t)((d[3] >> 4) | (d[4] << 4));   if (y & 0x800) y |= 0xf000;
+    uint8_t raw = d[0], newly = raw & ~mouse_raw;
+    mouse_raw = raw;
+    if (newly) mouse_click(newly);
+    btn_suppress &= raw;                              // a hidden click stays hidden until the button is released
+    mouse_buttons = raw & ~btn_suppress;
+    hid_dev_mouse_in(mouse_buttons, x, y, (int8_t)d[5], (int8_t)d[6]);
+}
+
 static uint8_t report_cb(struct bt_hogp *h, struct bt_hogp_rep_info *rep, uint8_t err, const uint8_t *data)
 {
     if (!data) return BT_GATT_ITER_STOP;
@@ -479,29 +536,52 @@ static uint8_t report_cb(struct bt_hogp *h, struct bt_hogp_rep_info *rep, uint8_
         LOG_INF("report id %u len %u: %s", id, (unsigned)n, hex);
     }
     if (h == &in[0].hogp && id == 1 && n == 7) {         // MX Keys: modifiers + 6 keys
-        last_key_ms = k_uptime_get();
-        memset(keys, 0, sizeof(keys));
-        for (int i = 0; i < 8; i++) if (data[0] & (1 << i)) bm_set(keys, 0xE0 + i);
-        for (int i = 1; i < 7; i++) if (data[i] >= 4) bm_set(keys, data[i]);
-        process_keys();
+        uint8_t b[8] = {data[0], 0, data[1], data[2], data[3], data[4], data[5], data[6]};
+        kbd_input(b);
     } else if (h == &in[0].hogp && id == 3 && n >= 2) {  // MX Keys: media keys, one 16-bit usage
-        consumer = sys_get_le16(data);
-        if (consumer != last_consumer) {
-            last_consumer = consumer;
-            int crc = hid_dev_send_consumer(active, consumer);
-            LOG_INF("consumer 0x%04x -> computer %d rc %d (connected %d)", consumer, active + 1, crc, hid_dev_connected(active));
-        }
+        consumer_input(sys_get_le16(data));
     } else if (h == &in[1].hogp && id == 2 && n == 7) {  // MX Master: 16 buttons, X/Y 12 bit, wheel, pan
-        int16_t x = (int16_t)(data[2] | ((data[3] & 0x0f) << 8)); if (x & 0x800) x |= 0xf000;
-        int16_t y = (int16_t)((data[3] >> 4) | (data[4] << 4));   if (y & 0x800) y |= 0xf000;
-        uint8_t raw = data[0], newly = raw & ~mouse_raw;
-        mouse_raw = raw;
-        if (newly) mouse_click(newly);
-        btn_suppress &= raw;                              // a hidden click stays hidden until the button is released
-        mouse_buttons = raw & ~btn_suppress;
-        hid_dev_mouse_in(mouse_buttons, x, y, (int8_t)data[5], (int8_t)data[6]);
+        mouse_input(data);
     }
     return BT_GATT_ITER_CONTINUE;
+}
+
+// ---- Logitech receiver on the USB host port (usbhost.c): reports come in on its thread, handled on the system workqueue
+struct usb_ev { uint8_t ep, n; uint8_t d[8]; };
+K_MSGQ_DEFINE(usb_q, sizeof(struct usb_ev), 32, 4);
+
+static void usb_work_fn(struct k_work *w)
+{
+    struct usb_ev e;
+    while (k_msgq_get(&usb_q, &e, K_NO_WAIT) == 0) {
+        if (host_dbg) {
+            char hex[32] = {0};
+            for (int i = 0; i < e.n; i++) snprintk(hex + i * 3, sizeof(hex) - i * 3, "%02x ", e.d[i]);
+            LOG_INF("usb ep %u len %u: %s", e.ep, e.n, hex);
+        }
+        if (e.ep == 0) {                                  // the receiver went away: let go of everything
+            keys_released();
+            consumer_input(0);
+            static const uint8_t mz[8] = {0};
+            mouse_input(mz);
+            LOG_INF("USB receiver gone");
+        } else if (e.ep == 1 && e.n == 8) {
+            kbd_input(e.d);
+        } else if (e.ep == 2 && e.n == 8 && e.d[0] == 2) {
+            mouse_input(e.d + 1);
+        } else if (e.ep == 2 && e.n >= 3 && e.d[0] == 3) {
+            consumer_input(e.d[1] | (e.d[2] << 8));
+        }
+    }
+}
+static K_WORK_DEFINE(usb_work, usb_work_fn);
+
+void usb_input(uint8_t ep, const uint8_t *d, int n)
+{
+    struct usb_ev e = {.ep = ep, .n = n > 8 ? 8 : n < 0 ? 0 : n};
+    if (d) memcpy(e.d, d, e.n);
+    if (k_msgq_put(&usb_q, &e, K_NO_WAIT)) { k_msgq_purge(&usb_q); k_msgq_put(&usb_q, &e, K_NO_WAIT); }
+    k_work_submit(&usb_work);
 }
 
 static void hogp_ready(struct bt_hogp *h)
@@ -717,7 +797,11 @@ static void setup_begin(bool wizard, int minutes)
     hid_dev_cfg_adv(true);
     setup_until = k_uptime_get() + (int64_t)minutes * 60000;   // closes by itself after `minutes` (or at once with the page's Close button)
     LOG_INF("setup open for %d min%s", minutes, wizard ? " (wizard)" : "");
+#ifdef CONFIG_KVM_USB_ONLY
+    if (wizard) setup_enter_step(ST_C1); else setup_step = ST_DONE;      // no keyboard or mouse steps: they are on the USB receiver
+#else
     if (wizard) setup_enter_step(ST_KBD); else setup_step = ST_DONE;
+#endif
 }
 
 static void setup_end(void)
@@ -879,13 +963,15 @@ void nfc_tapped(void)
 
 int cfg_status(char *buf, size_t n)
 {
+    uint8_t us[4];
+    usbhost_state(us);
     char why_json[101];                                          // the newest bond removals and their reasons, plain characters only; short on purpose: a status over ~740 bytes is cut off by the GATT read
     { size_t j = 0; for (const char *q = why_log; *q && j + 1 < sizeof(why_json); q++) why_json[j++] = (*q >= 0x20 && *q < 0x7f && *q != '"' && *q != '\\') ? *q : '_'; why_json[j] = 0; }
     int o = snprintf(buf, n,
-        "{\"v\":3,\"setup\":%d,\"step\":%d,\"code\":%u,\"phone\":%d,\"active\":%d,\"gap\":%d,\"kbd\":%d,\"mouse\":%d,\"pair\":%d,\"pairmx\":%d,\"sw\":%d,\"nsb\":%d,\"learn\":%d,\"nfc\":[%d,%d],\"kidle\":%d,\"why\":\"%s\",\"h\":[",
+        "{\"v\":3,\"setup\":%d,\"step\":%d,\"code\":%u,\"phone\":%d,\"active\":%d,\"gap\":%d,\"kbd\":%d,\"mouse\":%d,\"pair\":%d,\"pairmx\":%d,\"sw\":%d,\"nsb\":%d,\"learn\":%d,\"nfc\":[%d,%d],\"kidle\":%d,\"usb\":[%d,%d,%d,%d],\"why\":\"%s\",\"h\":[",
         setup_open, setup_step, (pairing_mode && pair_slot != 1) ? gen_code : 0, hid_dev_config_connected(),
-        active, hid_dev_get_mouse_gap(), in[0].ready, in[1].ready, host_pair + 1, pairing_mode, sw_btn, ns_btn, learn_btn, nfc_field_count(), nfc_read_count(),
-        last_key_ms ? (int)MIN(60000, k_uptime_get() - last_key_ms) : 60000, why_json);
+        active, hid_dev_get_mouse_gap(), in[0].ready || usbhost_up(), in[1].ready || usbhost_up(), host_pair + 1, pairing_mode, sw_btn, ns_btn, learn_btn, nfc_field_count(), nfc_read_count(),
+        last_key_ms ? (int)MIN(60000, k_uptime_get() - last_key_ms) : 60000, us[0], us[1], us[2], us[3], why_json);
     for (int h = 0; h < NUM_HOSTS && o > 0 && o < (int)n; h++) {
         char nm[20];
         json_name(nm, sizeof(nm), host_name[h]);
@@ -952,6 +1038,9 @@ void cfg_command(const char *cmd)
     bool valid = h >= 0 && h < NUM_HOSTS;
     if (!strcmp(word, "pair") && valid) host_pair_begin(h);
     else if (!strcmp(word, "pairmx")) pairing_begin(-1);
+    else if (!strcmp(word, "usbpair")) usbhost_pair(a != 0);                  // Logitech receiver: open (1) or close (0) its pairing lock
+    else if (!strcmp(word, "usbmac")) usbhost_set_mac();
+    else if (!strcmp(word, "usbunpair") && a >= 0 && a <= 6) usbhost_unpair(a);   // 0 = all six slots
     else if (!strcmp(word, "switch") && valid) switch_to(h);
     else if (!strcmp(word, "swap") && valid) {
         if (b) mod_swap |= 1 << h; else mod_swap &= ~(1 << h);
@@ -1119,6 +1208,7 @@ int main(void)
     bt_foreach_bond(BT_ID_DEFAULT, bond_cb, NULL);
     auto_start();
     nfc_tag_init();
+    usbhost_start();                                // Logitech receiver on the MAX3421E board (SPI), if one is wired
     hid_dev_adv_start();
     hid_dev_adv_start_later();                      // also starts the always-on beacon
     k_work_reschedule(&ns_work, K_MSEC(100));
@@ -1133,6 +1223,10 @@ int main(void)
         unsigned char c;
         while (uart_poll_in(con, &c) == 0)           // type B on the UART: reboot into the UF2 bootloader
             if (c == 'P') pairing_begin(-1);
+            else if (c == 'G') usbhost_pair(true);            // receiver: open its pairing lock
+            else if (c == 'Q') usbhost_unpair(0);             // receiver: unpair everything
+            else if (c == 'A') usbhost_set_mac();             // keyboard to macOS layout
+            else if (c == 'E') setup_begin(false, 5);         // open the setup window again
             else if (c == '1' || c == '2') host_pair_begin(c - '1');
             else if (c == 'Y') { hid_dev_beacon(!hid_dev_beacon_on()); LOG_INF("beacon %s", hid_dev_beacon_on() ? "on" : "off"); }
             else if (c == 'N') links_dump("asked");

@@ -1,0 +1,9 @@
+mainmenu "KVM hub"
+
+config KVM_USB_ONLY
+	bool "Keyboard and mouse come in through the USB receiver (MAX3421E, src/usbhost.c)"
+	help
+	  No Bluetooth central role: the hub does not scan for, pair with or connect to a keyboard or mouse.
+	  Used by the build where a Logitech receiver is plugged into the MAX3421E board.
+
+source "Kconfig.zephyr"

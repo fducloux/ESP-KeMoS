@@ -1,0 +1,22 @@
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+/ {
+    chosen {
+        zephyr,console = &board_cdc_acm_uart;
+        zephyr,shell-uart = &board_cdc_acm_uart;
+    };
+};
+
+/* UHS mini board: SS = D0, CLK = D8, MISO = D9, MOSI = D10 (the XIAO's SPI), INT = D1, MAX_RST = D2. */
+&xiao_spi {
+    status = "okay";
+    cs-gpios = <&xiao_d 0 GPIO_ACTIVE_LOW>;
+    zephyr_uhc0: max3421e@0 {
+        compatible = "maxim,max3421e-spi";
+        reg = <0>;
+        spi-max-frequency = <500000>;      /* slow: jumper wires */
+        int-gpios = <&xiao_d 1 GPIO_ACTIVE_LOW>;
+        reset-gpios = <&xiao_d 2 GPIO_ACTIVE_LOW>;     /* MAX_RST, the driver releases it */
+        status = "okay";
+    };
+};

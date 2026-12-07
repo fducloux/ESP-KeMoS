@@ -297,7 +297,12 @@ static const struct bt_data ad_cfg[] = {
     BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
     BT_DATA_BYTES(BT_DATA_UUID128_ALL, BT_UUID_128_ENCODE(0x5a6f0001, 0x6b76, 0x4d48, 0x8f2e, 0x7d9c1b2a3c4d)),
 };
-static const struct bt_data sd_cfg[] = { BT_DATA(BT_DATA_NAME_COMPLETE, "8REC-KM setup", 13) };
+#ifdef CONFIG_KVM_USB_ONLY
+#define SETUP_NAME "8REC-KM2 setup"          // the USB-receiver build has its own setup entry (km2.8rec.com), apart from the 8REC-KM hubs
+#else
+#define SETUP_NAME "8REC-KM setup"
+#endif
+static const struct bt_data sd_cfg[] = { BT_DATA(BT_DATA_NAME_COMPLETE, SETUP_NAME, sizeof(SETUP_NAME) - 1) };
 static void cfg_adv_start(void)
 {
     if (!cfg_on || count() >= NUM_PERIPH) return;
@@ -311,7 +316,7 @@ static void cfg_adv_start(void)
     }
     rc = bt_le_ext_adv_start(cfg_set, BT_LE_EXT_ADV_START_DEFAULT);
     if (rc && rc != -EALREADY) LOG_ERR("setup advertising start %d", rc);
-    else if (!rc) LOG_INF("advertising for the phone as \"8REC-KM setup\"");
+    else if (!rc) LOG_INF("advertising for the phone as \"%s\"", SETUP_NAME);
 }
 void hid_dev_cfg_adv(bool on)
 {
@@ -542,14 +547,17 @@ static void link_fn(struct k_work *w)
             bool is_active = hc[i].host == active_host;
             if (is_active != (pass == 0)) continue;
             any = true;
-            bool bad = is_active ? (ci.le.interval > 6 || ci.le.latency > 0)
+            const uint16_t amin = 6, amax = 6;
+            bool bad = is_active ? (ci.le.interval > amax || ci.le.interval < amin || ci.le.latency > 0)
                                  : (ci.le.interval < 24 || ci.le.interval > 40 || ci.le.latency > 0);
             if (!bad) { if (is_active) idle_tries[hc[i].host] = 0; continue; }
             if (!is_active && idle_tries[hc[i].host] >= 2) continue;     // macOS puts it back each time: leave it
             if (!is_active) idle_tries[hc[i].host]++;
             static const struct bt_le_conn_param fast = BT_LE_CONN_PARAM_INIT(6, 6, 0, 1000);     // macOS takes the top of a range; 10 s supervision timeout: a radio hiccup of a few seconds must not drop the link
             static const struct bt_le_conn_param idle = BT_LE_CONN_PARAM_INIT(24, 40, 0, 1000);   // (Windows had chosen 9.6 s itself; asking for 4 s made it drop on short stalls: reason 0x08)
-            int rc = bt_conn_le_param_update(hc[i].conn, is_active ? &fast : &idle);
+            struct bt_le_conn_param act = BT_LE_CONN_PARAM_INIT(amin, amax, 0, 1000);
+            (void)fast;
+            int rc = bt_conn_le_param_update(hc[i].conn, is_active ? &act : &idle);
             LOG_INF("computer %d link is %u.%02u ms latency %u, asking %s (rc %d)", hc[i].host + 1,
                     ci.le.interval * 5 / 4, (ci.le.interval * 125) % 100, ci.le.latency,
                     is_active ? "7.5 ms" : "30-50 ms", rc);
