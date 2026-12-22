@@ -295,7 +295,7 @@ static void host_thread(void *a, void *b, void *c)
         wr(17, 0x13);                              // PINCTL: full-duplex SPI (the chip forgets this when it loses power or is reset)
         if ((rd(18) & 0xF0) != 0x10) {             // REVISION 0x01/0x12/0x13: the chip answers
             static int warned;
-            if (!(warned++ % 20)) LOG_WRN("MAX3421E not answering (wiring?)");
+            if (!(warned++ % 3)) LOG_WRN("MAX3421E not answering (wiring?), REVISION read 0x%02x", rd(18));
             k_msleep(3000);
             continue;
         }
